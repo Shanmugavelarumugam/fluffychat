@@ -11,6 +11,7 @@ import 'package:fluffychat/widgets/adaptive_dialogs/adaptive_dialog_action.dart'
 import 'package:fluffychat/widgets/adaptive_dialogs/show_ok_cancel_alert_dialog.dart';
 import 'package:fluffychat/widgets/avatar.dart';
 import 'package:fluffychat/widgets/future_loading_dialog.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/encryption.dart';
@@ -33,24 +34,54 @@ class KeyVerificationDialog extends StatefulWidget {
 
 class KeyVerificationPageState extends State<KeyVerificationDialog> {
   void Function()? originalOnUpdate;
-  late final List<dynamic> sasEmoji;
+  List<dynamic>? sasEmoji;
 
   @override
   void initState() {
+    super.initState();
+
     originalOnUpdate = widget.request.onUpdate;
     widget.request.onUpdate = () {
       originalOnUpdate?.call();
-      setState(() {});
+
+      if (mounted) {
+        setState(() {});
+      }
     };
-    widget.request.client.getProfileFromUserId(widget.request.userId).then((p) {
-      profile = p;
-      setState(() {});
-    });
-    rootBundle.loadString('assets/sas-emoji.json').then((e) {
-      sasEmoji = json.decode(e);
-      setState(() {});
-    });
-    super.initState();
+    widget.request.client
+        .getProfileFromUserId(widget.request.userId)
+        .then((p) {
+          if (!mounted) return;
+
+          profile = p;
+          setState(() {});
+        })
+        .catchError((Object e, StackTrace stackTrace) {
+          debugPrint('Failed to load profile: $e');
+          debugPrintStack(stackTrace: stackTrace);
+        });
+
+    _loadSasEmoji();
+  }
+
+  Future<void> _loadSasEmoji() async {
+    try {
+      final jsonString = await rootBundle.loadString('assets/sas-emoji.json');
+
+      final decoded = json.decode(jsonString);
+      if (decoded is! List<dynamic>) {
+        throw const FormatException('SAS emoji asset must contain a JSON list');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        sasEmoji = decoded;
+      });
+    } catch (e, stackTrace) {
+      debugPrint('Failed to load SAS emoji translations: $e');
+      debugPrintStack(stackTrace: stackTrace);
+    }
   }
 
   @override
@@ -365,9 +396,23 @@ class _Emoji extends StatelessWidget {
       // asset is still being loaded
       return emoji.name;
     }
-    final translations = Map<String, String?>.from(
-      sasEmoji[emoji.number]['translated_descriptions'],
-    );
+    if (emoji.number < 0 || emoji.number >= sasEmoji.length) {
+      return emoji.name;
+    }
+    final entry = sasEmoji[emoji.number];
+    if (entry is! Map) {
+      return emoji.name;
+    }
+    final rawTranslations = entry['translated_descriptions'];
+    if (rawTranslations is! Map) {
+      return emoji.name;
+    }
+    final translations = <String, String?>{};
+    for (final MapEntry(:key, :value) in rawTranslations.entries) {
+      if (key is String && (value == null || value is String)) {
+        translations[key] = value;
+      }
+    }
     translations['en'] = emoji.name;
     for (final locale in PlatformDispatcher.instance.locales) {
       final wantLocaleParts = locale.toString().split('_');
